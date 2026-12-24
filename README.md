@@ -45,10 +45,11 @@ python aw-watcher-spotify/main.py
 ### Step 2: Enter credentials
 
 If this is the first time you run it on your machine, it will give you an error, this is normal.
-Just fill in the config file (the directory is referenced in the error, usually `/Library/Application\ Support/activitywatch/aw-watcher-spotify/aw-watcher-spotify.toml` — don't forget to escape the slashes!), like so:
+Just fill in the config file `aw-watcher-spotify.toml` like this (the error says in which folder it is; on a Mac that is `~/Library/Application Support/activitywatch/aw-watcher-spotify/`):
 
 ```toml
 [aw-watcher-spotify]
+username = "your_spotify_username"
 client_id = "your_client_id_here"
 client_secret = "your_client_secret_here"
 ```
