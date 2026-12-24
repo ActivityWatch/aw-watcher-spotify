@@ -1,4 +1,5 @@
 import importlib
+import logging
 import os
 import tempfile
 import unittest
@@ -334,11 +335,32 @@ class LegacyTokenCacheTests(unittest.TestCase):
     ):
         with open(".cache-alice", "w") as f:
             f.write('{"access_token": "a", "refresh_token": "r", "expires_at": 1}')
+        watcher_main.migrate_legacy_token_cache("alice")
 
         with self.assertLogs(level="INFO") as logs:
+            logging.info("assertLogs needs at least one line")
             watcher_main.auth("alice", "id", "secret")
 
         self.assertFalse(any("browser" in line for line in logs.output))
+
+    @patch.object(watcher_main, "Spotify")
+    @patch.object(watcher_main, "SpotifyOAuth")
+    def test_reauth_does_not_bring_back_a_rejected_legacy_token(
+        self, oauth_cls, spotify_cls
+    ):
+        with open(".cache-alice", "w") as f:
+            f.write('{"access_token": "a", "refresh_token": "revoked"}')
+        watcher_main.migrate_legacy_token_cache("alice")
+        spotify_cls.return_value.currently_playing.return_value = None
+        rejected = Mock()
+        rejected.currently_playing.side_effect = watcher_main.SpotifyOauthError(
+            "revoked", error="invalid_grant"
+        )
+
+        watcher_main.poll_current_track(rejected, "alice", "id", "secret")
+
+        # No saved token left, so spotipy opens the login page.
+        self.assertFalse(os.path.exists(self.new_path))
 
 
 if __name__ == "__main__":

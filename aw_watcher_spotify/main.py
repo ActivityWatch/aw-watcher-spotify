@@ -110,7 +110,6 @@ def migrate_legacy_token_cache(username: str) -> None:
 
 
 def auth(username: str, client_id: str, client_secret: str) -> Spotify:
-    migrate_legacy_token_cache(username)
     cache_handler = CacheFileHandler(cache_path=token_cache_path())
     if cache_handler.get_cached_token() is None:
         logging.info("No saved Spotify login; a browser window will open to log in")
@@ -222,6 +221,9 @@ def main():
     aw.create_bucket(bucketname, "currently-playing", queued=True)
     aw.connect()
 
+    # Only at startup: copying again before a new login would bring back the
+    # token that Spotify just rejected.
+    migrate_legacy_token_cache(username)
     try:
         sp = auth(username, client_id=client_id, client_secret=client_secret)
     except SpotifyOauthError:
