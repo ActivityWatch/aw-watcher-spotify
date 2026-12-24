@@ -1,5 +1,6 @@
 import importlib
 import os
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -30,7 +31,7 @@ class AuthTests(unittest.TestCase):
         self.assertNotIn("cache_path", oauth_kwargs)
         self.assertEqual(
             set(oauth_kwargs["scope"].split()),
-            {"user-read-currently-playing", "user-read-playback-state"},
+            {"user-read-currently-playing"},
         )
         spotify_cls.assert_called_once_with(auth_manager=oauth_cls.return_value)
 
@@ -275,6 +276,69 @@ class TrackParsingTests(unittest.TestCase):
         # progress_ms "can be null" per the Web API docs; it must not abort the heartbeat.
         self.assertEqual(watcher_main.song_time({"progress_ms": None}), (0, 0))
         self.assertEqual(watcher_main.song_time({"progress_ms": 125_000}), (2, 5))
+
+
+class LegacyTokenCacheTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cwd = os.getcwd()
+        os.chdir(self.tmp.name)
+        self.addCleanup(os.chdir, self.cwd)
+        self.new_path = os.path.join(self.tmp.name, "cache", "spotify-token-cache")
+        patcher = patch.object(
+            watcher_main, "token_cache_path", return_value=self.new_path
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_copies_token_saved_in_working_directory(self):
+        with open(".cache-alice", "w") as f:
+            f.write('{"refresh_token": "old"}')
+
+        watcher_main.migrate_legacy_token_cache("alice")
+
+        with open(self.new_path) as f:
+            self.assertEqual(f.read(), '{"refresh_token": "old"}')
+        self.assertTrue(os.path.exists(".cache-alice"))
+
+    def test_keeps_existing_new_token(self):
+        os.makedirs(os.path.dirname(self.new_path))
+        with open(self.new_path, "w") as f:
+            f.write("new")
+        with open(".cache-alice", "w") as f:
+            f.write("old")
+
+        watcher_main.migrate_legacy_token_cache("alice")
+
+        with open(self.new_path) as f:
+            self.assertEqual(f.read(), "new")
+
+    def test_no_legacy_token_writes_nothing(self):
+        watcher_main.migrate_legacy_token_cache("alice")
+
+        self.assertFalse(os.path.exists(self.new_path))
+
+    @patch.object(watcher_main, "Spotify")
+    @patch.object(watcher_main, "SpotifyOAuth")
+    def test_auth_logs_before_a_browser_login(self, oauth_cls, spotify_cls):
+        with self.assertLogs(level="INFO") as logs:
+            watcher_main.auth("alice", "id", "secret")
+
+        self.assertTrue(any("browser" in line for line in logs.output))
+
+    @patch.object(watcher_main, "Spotify")
+    @patch.object(watcher_main, "SpotifyOAuth")
+    def test_auth_uses_migrated_token_without_login_message(
+        self, oauth_cls, spotify_cls
+    ):
+        with open(".cache-alice", "w") as f:
+            f.write('{"access_token": "a", "refresh_token": "r", "expires_at": 1}')
+
+        with self.assertLogs(level="INFO") as logs:
+            watcher_main.auth("alice", "id", "secret")
+
+        self.assertFalse(any("browser" in line for line in logs.output))
 
 
 if __name__ == "__main__":

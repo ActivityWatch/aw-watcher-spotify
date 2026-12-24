@@ -4,6 +4,7 @@ import argparse
 import json
 import logging
 import os
+import shutil
 import sys
 import traceback
 from datetime import datetime, timezone
@@ -28,7 +29,9 @@ client_id = ""
 client_secret = ""
 poll_time = 5.0"""
 
-SPOTIFY_SCOPE = "user-read-currently-playing user-read-playback-state"
+# currently_playing() needs only this scope. A wider one would make spotipy
+# discard every token saved by earlier versions and ask for a new login.
+SPOTIFY_SCOPE = "user-read-currently-playing"
 MAX_RETRY_SECONDS = 300.0
 STALE_WARNING_SECONDS = 15 * 60
 
@@ -85,8 +88,32 @@ def clear_token_cache() -> None:
         pass
 
 
+def migrate_legacy_token_cache(username: str) -> None:
+    """Copy the token that versions before this one saved in the working directory.
+
+    The old file is left in place: the folder may not be writable.
+    """
+    new_path = token_cache_path()
+    legacy_path = f".cache-{username}"
+    if os.path.exists(new_path) or not os.path.isfile(legacy_path):
+        return
+    try:
+        os.makedirs(os.path.dirname(new_path), exist_ok=True)
+        shutil.copyfile(legacy_path, new_path)
+        logging.info(
+            "Copied the saved Spotify login from %s to %s", legacy_path, new_path
+        )
+    except OSError:
+        logging.warning(
+            "Could not copy the saved Spotify login from %s", legacy_path, exc_info=True
+        )
+
+
 def auth(username: str, client_id: str, client_secret: str) -> Spotify:
+    migrate_legacy_token_cache(username)
     cache_handler = CacheFileHandler(cache_path=token_cache_path())
+    if cache_handler.get_cached_token() is None:
+        logging.info("No saved Spotify login; a browser window will open to log in")
     auth_manager = SpotifyOAuth(
         client_id=client_id,
         client_secret=client_secret,
