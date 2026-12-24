@@ -13,7 +13,7 @@ watcher_main = importlib.import_module("aw_watcher_spotify.main")
 class AuthTests(unittest.TestCase):
     @patch.object(watcher_main, "Spotify")
     @patch.object(watcher_main, "SpotifyOAuth")
-    @patch.object(watcher_main, "CacheFileHandler")
+    @patch.object(watcher_main, "TokenCache")
     @patch.object(watcher_main.dirs, "get_cache_dir")
     def test_auth_uses_activitywatch_cache_dir(
         self, get_cache_dir, cache_handler_cls, oauth_cls, spotify_cls
@@ -361,6 +361,15 @@ class LegacyTokenCacheTests(unittest.TestCase):
 
         # No saved token left, so spotipy opens the login page.
         self.assertFalse(os.path.exists(self.new_path))
+
+
+class UnwritableTokenCacheTest(unittest.TestCase):
+    def test_token_stays_in_memory_when_the_file_cannot_be_written(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # a directory in place of the file: every write and read fails
+            cache = watcher_main.TokenCache(cache_path=tmp)
+            cache.save_token_to_cache({"access_token": "a"})
+            self.assertEqual(cache.get_cached_token(), {"access_token": "a"})
 
 
 if __name__ == "__main__":

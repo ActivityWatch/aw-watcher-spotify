@@ -109,8 +109,25 @@ def migrate_legacy_token_cache(username: str) -> None:
         )
 
 
+class TokenCache(CacheFileHandler):
+    """The token file, plus a copy in memory.
+
+    spotipy asks the cache before every request. If the file cannot be written,
+    that would mean a new login page on every poll.
+    """
+
+    token = None
+
+    def get_cached_token(self):
+        return self.token or super().get_cached_token()
+
+    def save_token_to_cache(self, token_info):
+        self.token = token_info
+        super().save_token_to_cache(token_info)
+
+
 def auth(username: str, client_id: str, client_secret: str) -> Spotify:
-    cache_handler = CacheFileHandler(cache_path=token_cache_path())
+    cache_handler = TokenCache(cache_path=token_cache_path())
     if cache_handler.get_cached_token() is None:
         logging.info("No saved Spotify login; a browser window will open to log in")
     auth_manager = SpotifyOAuth(
