@@ -76,14 +76,17 @@ def data_from_track(track: dict, sp) -> dict:
     return data
 
 
-def token_cache_path() -> str:
-    return os.path.join(dirs.get_cache_dir("aw-watcher-spotify"), "spotify-token-cache")
+def token_cache_path(username: str) -> str:
+    # One file per username, so changing it in the config asks for a new login.
+    return os.path.join(
+        dirs.get_cache_dir("aw-watcher-spotify"), f"spotify-token-cache-{username}"
+    )
 
 
-def clear_token_cache() -> None:
+def clear_token_cache(username: str) -> None:
     """Drop a rejected token so the next auth() reaches the login flow."""
     try:
-        os.remove(token_cache_path())
+        os.remove(token_cache_path(username))
     except FileNotFoundError:
         pass
 
@@ -93,7 +96,7 @@ def migrate_legacy_token_cache(username: str) -> None:
 
     The old file is left in place: the folder may not be writable.
     """
-    new_path = token_cache_path()
+    new_path = token_cache_path(username)
     legacy_path = f".cache-{username}"
     if os.path.exists(new_path) or not os.path.isfile(legacy_path):
         return
@@ -127,7 +130,7 @@ class TokenCache(CacheFileHandler):
 
 
 def auth(username: str, client_id: str, client_secret: str) -> Spotify:
-    cache_handler = TokenCache(cache_path=token_cache_path())
+    cache_handler = TokenCache(cache_path=token_cache_path(username))
     if cache_handler.get_cached_token() is None:
         logging.info("No saved Spotify login; a browser window will open to log in")
     auth_manager = SpotifyOAuth(
@@ -186,7 +189,7 @@ def poll_current_track(
 
     # The cache still holds the rejected token; a new SpotifyOAuth on the same
     # file would reuse it and never reach the login flow.
-    clear_token_cache()
+    clear_token_cache(username)
     sp = auth(username, client_id, client_secret)
     return sp, get_current_track(sp)
 

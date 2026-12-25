@@ -24,7 +24,7 @@ class AuthTests(unittest.TestCase):
 
         cache_handler_cls.assert_called_once_with(
             cache_path=os.path.join(
-                "/tmp/activitywatch/aw-watcher-spotify", "spotify-token-cache"
+                "/tmp/activitywatch/aw-watcher-spotify", "spotify-token-cache-alice"
             )
         )
         oauth_kwargs = oauth_cls.call_args.kwargs
@@ -84,7 +84,7 @@ class PollingTests(unittest.TestCase):
         self.assertIs(returned_spotify, replacement_spotify)
         self.assertTrue(track["is_playing"])
         auth.assert_called_once_with("alice", "client-id", "client-secret")
-        clear.assert_called_once_with()
+        clear.assert_called_once_with("alice")
 
     @patch.object(watcher_main, "auth")
     def test_failed_refresh_drops_rejected_cache_before_reauth(self, auth):
@@ -120,7 +120,7 @@ class PollingTests(unittest.TestCase):
             self.assertEqual(cache_seen_by_auth, [False])
             # Idempotent when the cache is already gone.
             with patch.object(watcher_main, "token_cache_path", return_value=cache):
-                watcher_main.clear_token_cache()
+                watcher_main.clear_token_cache("alice")
 
 
 class DirectOauthErrorTests(unittest.TestCase):
@@ -144,7 +144,7 @@ class DirectOauthErrorTests(unittest.TestCase):
 
         self.assertIs(returned, replacement)
         self.assertTrue(track["is_playing"])
-        clear.assert_called_once_with()
+        clear.assert_called_once_with("alice")
         auth.assert_called_once_with("alice", "client-id", "client-secret")
 
     @patch.object(watcher_main, "clear_token_cache")
@@ -182,7 +182,7 @@ class DirectOauthErrorTests(unittest.TestCase):
 
         self.assertIs(returned, replacement)
         self.assertIsNone(track)
-        clear.assert_called_once_with()
+        clear.assert_called_once_with("alice")
 
 
 class RefreshFailureTests(unittest.TestCase):
@@ -361,6 +361,23 @@ class LegacyTokenCacheTests(unittest.TestCase):
 
         # No saved token left, so spotipy opens the login page.
         self.assertFalse(os.path.exists(self.new_path))
+
+
+class TokenPerUsernameTest(unittest.TestCase):
+    def test_another_username_does_not_reuse_the_saved_login(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            watcher_main.dirs, "get_cache_dir", return_value=tmp
+        ):
+            alice = watcher_main.auth("alice", "id", "secret").auth_manager
+            alice.cache_handler.save_token_to_cache({"access_token": "a"})
+
+            again = watcher_main.auth("alice", "id", "secret").auth_manager
+            bob = watcher_main.auth("bob", "id", "secret").auth_manager
+
+            self.assertEqual(
+                again.cache_handler.get_cached_token(), {"access_token": "a"}
+            )
+            self.assertIsNone(bob.cache_handler.get_cached_token())
 
 
 class UnwritableTokenCacheTest(unittest.TestCase):
