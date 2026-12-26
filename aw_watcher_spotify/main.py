@@ -194,6 +194,28 @@ def poll_current_track(
     return sp, get_current_track(sp)
 
 
+def refused_login_message(error: Exception, username: str) -> Optional[str]:
+    """What to tell the user when Spotify refused the login itself, else None.
+
+    Trying again would only open the login page again and again.
+    """
+    if not isinstance(error, SpotifyOauthError):
+        return None
+    if error.error == "access_denied":
+        return (
+            "The Spotify login was cancelled. Start aw-watcher-spotify again to log in."
+        )
+    # With a saved login no page opens, so the normal retry is harmless.
+    if error.error == "invalid_client" and not os.path.exists(
+        token_cache_path(username)
+    ):
+        return (
+            "Spotify does not accept the client_id or client_secret. Correct them in "
+            f"{dirs.get_config_dir('aw-watcher-spotify')}, then start aw-watcher-spotify again."
+        )
+    return None
+
+
 def load_config():
     from aw_core.config import load_config_toml as _load_config
 
@@ -261,6 +283,11 @@ def main():
             # from pprint import pprint
             # pprint(track)
         except Exception as error:
+            message = refused_login_message(error, username)
+            if message:
+                logging.error(message)
+                sys.exit(1)
+
             failure_count += 1
             delay = retry_delay(failure_count, poll_time)
             if isinstance(

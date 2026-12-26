@@ -262,6 +262,62 @@ class MainLoopTests(unittest.TestCase):
                 )
 
 
+class RefusedLoginTests(unittest.TestCase):
+    """Every retry of a refused login would open another browser tab."""
+
+    def run_main(self, error, saved_login=False):
+        config = {
+            "aw-watcher-spotify": {
+                "username": "alice",
+                "client_id": "client-id",
+                "client_secret": "client-secret",
+                "poll_time": 5.0,
+            }
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = os.path.join(tmp, "token")
+            if saved_login:
+                open(cache, "w").close()
+            with patch.object(watcher_main, "setup_logging"), patch.object(
+                watcher_main, "load_config", return_value=config
+            ), patch.object(watcher_main, "ActivityWatchClient"), patch.object(
+                watcher_main, "migrate_legacy_token_cache"
+            ), patch.object(
+                watcher_main, "token_cache_path", return_value=cache
+            ), patch.object(
+                watcher_main, "auth"
+            ), patch.object(
+                watcher_main, "poll_current_track", side_effect=error
+            ) as poll, patch.object(
+                watcher_main, "sleep", side_effect=[None, KeyboardInterrupt]
+            ), patch(
+                "sys.argv", ["aw-watcher-spotify"]
+            ), self.assertLogs(
+                level=logging.WARNING
+            ) as logs:
+                try:
+                    watcher_main.main()
+                except (SystemExit, KeyboardInterrupt) as stop:
+                    return type(stop), poll.call_count, "\n".join(logs.output)
+
+    def test_cancelled_login_stops_and_says_so(self):
+        error = watcher_main.SpotifyOauthError("denied", error="access_denied")
+        stop, polls, logs = self.run_main(error)
+        self.assertEqual((stop, polls), (SystemExit, 1))
+        self.assertIn("login was cancelled", logs)
+
+    def test_wrong_client_secret_stops_and_names_the_setting(self):
+        error = watcher_main.SpotifyOauthError("wrong", error="invalid_client")
+        stop, polls, logs = self.run_main(error)
+        self.assertEqual((stop, polls), (SystemExit, 1))
+        self.assertIn("client_secret", logs)
+
+    def test_refused_client_with_a_saved_login_is_retried(self):
+        error = watcher_main.SpotifyOauthError("wrong", error="invalid_client")
+        stop, polls, _ = self.run_main(error, saved_login=True)
+        self.assertEqual((stop, polls), (KeyboardInterrupt, 2))
+
+
 class TrackParsingTests(unittest.TestCase):
     def test_ad_without_item_is_not_a_track(self):
         # During ads Spotify reports is_playing with item: null.
