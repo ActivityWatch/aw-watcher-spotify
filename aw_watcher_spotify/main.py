@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 
-import sys
-import logging
-import traceback
-from typing import Optional
-from time import sleep
-from datetime import datetime, timezone, timedelta
-import json
 import argparse
+import json
+import logging
+import os
+import shutil
+import sys
+import traceback
+from datetime import datetime, timezone
+from time import monotonic, sleep
+from typing import Optional, Tuple
 
-from requests import ConnectionError
+from requests import RequestException
 from spotipy.exceptions import SpotifyException
 from spotipy import Spotify
-from spotipy.oauth2 import SpotifyOAuth, SpotifyOauthError
+from spotipy.oauth2 import CacheFileHandler, SpotifyOAuth, SpotifyOauthError
 
 from aw_core import dirs
 from aw_core.models import Event
@@ -27,12 +29,29 @@ client_id = ""
 client_secret = ""
 poll_time = 5.0"""
 
+# currently_playing() needs only this scope. A wider one would make spotipy
+# discard every token saved by earlier versions and ask for a new login.
+SPOTIFY_SCOPE = "user-read-currently-playing"
+MAX_RETRY_SECONDS = 300.0
+STALE_WARNING_SECONDS = 15 * 60
+
 
 def get_current_track(sp) -> Optional[dict]:
     current_track = sp.currently_playing(additional_types=["episode"])
-    if current_track and current_track["is_playing"]:
+    # Ads and other undescribed content report is_playing with item: null.
+    if (
+        current_track
+        and current_track["is_playing"]
+        and current_track.get("item") is not None
+    ):
         return current_track
     return None
+
+
+def song_time(track: dict) -> Tuple[int, int]:
+    """(minutes, seconds) of playback progress; progress_ms can be null."""
+    seconds = int((track.get("progress_ms") or 0) / 1000)
+    return seconds // 60, seconds % 60
 
 
 def data_from_track(track: dict, sp) -> dict:
@@ -57,19 +76,144 @@ def data_from_track(track: dict, sp) -> dict:
     return data
 
 
-def auth(username: str, client_id: str, client_secret: str) -> Spotify:
-    scope = "user-read-currently-playing"
+def token_cache_path(username: str) -> str:
+    # One file per username, so changing it in the config asks for a new login.
+    return os.path.join(
+        dirs.get_cache_dir("aw-watcher-spotify"), f"spotify-token-cache-{username}"
+    )
+
+
+def clear_token_cache(username: str) -> None:
+    """Drop a rejected token so the next auth() reaches the login flow."""
     try:
-        auth_manager = SpotifyOAuth(
-            client_id=client_id,
-            client_secret=client_secret,
-            redirect_uri="http://127.0.0.1:8088",
-            scope=scope,
-            cache_path=f".cache-{username}",
+        os.remove(token_cache_path(username))
+    except FileNotFoundError:
+        pass
+
+
+def migrate_legacy_token_cache(username: str) -> None:
+    """Copy the token that versions before this one saved in the working directory.
+
+    The old file is left in place: the folder may not be writable.
+    """
+    new_path = token_cache_path(username)
+    legacy_path = f".cache-{username}"
+    if os.path.exists(new_path) or not os.path.isfile(legacy_path):
+        return
+    try:
+        os.makedirs(os.path.dirname(new_path), exist_ok=True)
+        shutil.copyfile(legacy_path, new_path)
+        logging.info(
+            "Copied the saved Spotify login from %s to %s", legacy_path, new_path
         )
-        return Spotify(auth_manager=auth_manager)
-    except SpotifyOauthError as e:
-        sys.exit(1)
+    except OSError:
+        logging.warning(
+            "Could not copy the saved Spotify login from %s", legacy_path, exc_info=True
+        )
+
+
+class TokenCache(CacheFileHandler):
+    """The token file, plus a copy in memory.
+
+    spotipy asks the cache before every request. If the file cannot be written,
+    that would mean a new login page on every poll.
+    """
+
+    token = None
+
+    def get_cached_token(self):
+        return self.token or super().get_cached_token()
+
+    def save_token_to_cache(self, token_info):
+        self.token = token_info
+        super().save_token_to_cache(token_info)
+
+
+def auth(username: str, client_id: str, client_secret: str) -> Spotify:
+    cache_handler = TokenCache(cache_path=token_cache_path(username))
+    if cache_handler.get_cached_token() is None:
+        logging.info("No saved Spotify login; a browser window will open to log in")
+    auth_manager = SpotifyOAuth(
+        client_id=client_id,
+        client_secret=client_secret,
+        redirect_uri="http://127.0.0.1:8088",
+        scope=SPOTIFY_SCOPE,
+        cache_handler=cache_handler,
+    )
+    return Spotify(auth_manager=auth_manager)
+
+
+def retry_delay(failure_count: int, poll_time: float) -> float:
+    base_delay = max(poll_time, 1.0)
+    exponent = min(max(failure_count - 1, 0), 10)
+    return min(base_delay * 2**exponent, MAX_RETRY_SECONDS)
+
+
+def refresh_access_token(sp: Spotify) -> bool:
+    token_info = sp.auth_manager.get_cached_token()
+    refresh_token = token_info.get("refresh_token") if token_info else None
+    if not refresh_token:
+        return False
+    sp.auth_manager.refresh_access_token(refresh_token)
+    return True
+
+
+def poll_current_track(
+    sp: Spotify, username: str, client_id: str, client_secret: str
+) -> Tuple[Spotify, Optional[dict]]:
+    try:
+        return sp, get_current_track(sp)
+    except SpotifyOauthError as error:
+        # spotipy refreshes an expired access token itself before the request,
+        # so a revoked refresh token surfaces here, not as an HTTP 401.
+        # Transport/server failures keep the cached token: back off instead.
+        if error.error != "invalid_grant":
+            raise
+        logging.warning(
+            "Spotify refresh token was rejected; reauthenticating", exc_info=True
+        )
+    except SpotifyException as error:
+        if error.http_status != 401:
+            raise
+
+        logging.warning("Spotify access token was rejected; refreshing it")
+        try:
+            if refresh_access_token(sp):
+                return sp, get_current_track(sp)
+        except SpotifyOauthError as refresh_error:
+            if refresh_error.error != "invalid_grant":
+                raise
+            logging.warning(
+                "Spotify refresh token was rejected; reauthenticating", exc_info=True
+            )
+
+    # The cache still holds the rejected token; a new SpotifyOAuth on the same
+    # file would reuse it and never reach the login flow.
+    clear_token_cache(username)
+    sp = auth(username, client_id, client_secret)
+    return sp, get_current_track(sp)
+
+
+def refused_login_message(error: Exception, username: str) -> Optional[str]:
+    """What to tell the user when Spotify refused the login itself, else None.
+
+    Trying again would only open the login page again and again.
+    """
+    if not isinstance(error, SpotifyOauthError):
+        return None
+    if error.error == "access_denied":
+        return (
+            "The Spotify login was cancelled. Start aw-watcher-spotify again to log in."
+        )
+    # With a saved login no page opens, so the normal retry is harmless.
+    if error.error == "invalid_client" and not os.path.exists(
+        token_cache_path(username)
+    ):
+        return (
+            "Spotify does not accept the client_id or client_secret. Correct them in "
+            f"{dirs.get_config_dir('aw-watcher-spotify')}, then start aw-watcher-spotify again."
+        )
+    return None
 
 
 def load_config():
@@ -119,33 +263,67 @@ def main():
     aw.create_bucket(bucketname, "currently-playing", queued=True)
     aw.connect()
 
-    sp = auth(username, client_id=client_id, client_secret=client_secret)
+    # Only at startup: copying again before a new login would bring back the
+    # token that Spotify just rejected.
+    migrate_legacy_token_cache(username)
+    try:
+        sp = auth(username, client_id=client_id, client_secret=client_secret)
+    except SpotifyOauthError:
+        logging.exception("Spotify authentication failed")
+        sys.exit(1)
+
     last_track = None
     track = None
+    failure_count = 0
+    last_successful_poll = monotonic()
+    stale_warning_logged = False
     while True:
         try:
-            track = get_current_track(sp)
+            sp, track = poll_current_track(sp, username, client_id, client_secret)
             # from pprint import pprint
             # pprint(track)
-        except SpotifyException as e:
-            print_statusline("\nToken expired, trying to refresh\n")
-            sp = auth(username, client_id=client_id, client_secret=client_secret)
+        except Exception as error:
+            message = refused_login_message(error, username)
+            if message:
+                logging.error(message)
+                sys.exit(1)
+
+            failure_count += 1
+            delay = retry_delay(failure_count, poll_time)
+            if isinstance(
+                error,
+                (
+                    json.JSONDecodeError,
+                    RequestException,
+                    SpotifyException,
+                    SpotifyOauthError,
+                ),
+            ):
+                logging.warning(
+                    "Spotify poll failed (%s): %s; retrying in %.1fs",
+                    type(error).__name__,
+                    error,
+                    delay,
+                )
+            else:
+                logging.exception(
+                    "Unexpected Spotify poll failure; retrying in %.1fs", delay
+                )
+            if (
+                not stale_warning_logged
+                and monotonic() - last_successful_poll >= STALE_WARNING_SECONDS
+            ):
+                logging.warning(
+                    "No successful Spotify response for at least %d minutes",
+                    STALE_WARNING_SECONDS // 60,
+                )
+                stale_warning_logged = True
+            sleep(delay)
             continue
-        except ConnectionError as e:
-            logging.error(
-                "Connection error while trying to get track, check your internet connection."
-            )
-            sleep(poll_time)
-            continue
-        except json.JSONDecodeError as e:
-            logging.error("Error trying to decode")
-            sleep(0.1)
-            continue
-        except Exception as e:
-            logging.error("Unknown Error")
-            logging.error(traceback.format_exc())
-            sleep(0.1)
-            continue
+
+        failure_count = 0
+        last_successful_poll = monotonic()
+        stale_warning_logged = False
 
         try:
             # Outputs a new line when a song ends, giving a short history directly in the log
@@ -155,22 +333,18 @@ def main():
                     track
                     and last_track_data["uri"] != data_from_track(track, sp)["uri"]
                 ):
-                    song_td = timedelta(seconds=last_track["progress_ms"] / 1000)
-                    song_time = int(song_td.seconds / 60), int(song_td.seconds % 60)
                     print_statusline(
                         "Track ended ({}:{:02d}): {title} - {artist} ({album})\n".format(
-                            *song_time, **last_track_data
+                            *song_time(last_track), **last_track_data
                         )
                     )
 
             if track:
                 track_data = data_from_track(track, sp)
-                song_td = timedelta(seconds=track["progress_ms"] / 1000)
-                song_time = int(song_td.seconds / 60), int(song_td.seconds % 60)
 
                 print_statusline(
                     "Current track ({}:{:02d}): {title} - {artist} ({album})".format(
-                        *song_time, **track_data
+                        *song_time(track), **track_data
                     )
                 )
 
