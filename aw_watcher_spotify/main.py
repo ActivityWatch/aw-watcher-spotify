@@ -339,30 +339,28 @@ def main():
         stale_warning_logged = False
 
         try:
+            # Record first: a problem with the output must not cost the song
+            track_data = data_from_track(track, sp) if track else None
+            if track_data:
+                event = Event(timestamp=datetime.now(timezone.utc), data=track_data)
+                aw.heartbeat(bucketname, event, pulsetime=poll_time + 1, queued=True)
+
             # Outputs a new line when a song ends, giving a short history directly in the log
             if last_track:
                 last_track_data = data_from_track(last_track, sp)
-                if not track or (
-                    track
-                    and last_track_data["uri"] != data_from_track(track, sp)["uri"]
-                ):
+                if not track_data or last_track_data["uri"] != track_data["uri"]:
                     print_statusline(
                         "Track ended ({}:{:02d}): {title} - {artist} ({album})\n".format(
                             *song_time(last_track), **last_track_data
                         )
                     )
 
-            if track:
-                track_data = data_from_track(track, sp)
-
+            if track_data:
                 print_statusline(
                     "Current track ({}:{:02d}): {title} - {artist} ({album})".format(
                         *song_time(track), **track_data
                     )
                 )
-
-                event = Event(timestamp=datetime.now(timezone.utc), data=track_data)
-                aw.heartbeat(bucketname, event, pulsetime=poll_time + 1, queued=True)
             else:
                 print_statusline("Waiting for track to start playing...")
 
