@@ -14,38 +14,26 @@ Go to [Spotify Developer Dashboard](https://developer.spotify.com/dashboard/appl
 
 In the app settings, add `http://127.0.0.1:8088` in the Redirect URIs section.
 
-### Step 1: Install package (using poetry)
+### Step 1: Install
 
-Requirements: Requires that you have poetry installed.
-
-First install the package and its dependencies:
+With [pipx](https://pipx.pypa.io/stable/installation/) (needs git):
 
 ```sh
-poetry install
+pipx install git+https://github.com/ActivityWatch/aw-watcher-spotify
 ```
 
-First run (generates empty config that you need to fill out):
-
-```sh
-poetry run aw-watcher-spotify
-```
-### Step 1: Install package (without poetry, using only pip)
-
-Install the requirements:
-
-```sh
-pip install .
-```
-
-First run (generates empty config that you need to fill out):
-```sh
-python aw-watcher-spotify/main.py
-```
+If pipx says that its folder is not on your `PATH`, run `pipx ensurepath`, then log out and in again.
 
 ### Step 2: Enter credentials
 
-If this is the first time you run it on your machine, it will give you an error, this is normal.
-Just fill in the config file `aw-watcher-spotify.toml` like this (the error says in which folder it is; on a Mac that is `~/Library/Application Support/activitywatch/aw-watcher-spotify/`):
+Run it once in a terminal:
+
+```sh
+aw-watcher-spotify
+```
+
+The first time it only creates its config file and tells you where it is. Open that file, fill in the three values
+and remove the `#` in front of them:
 
 ```toml
 [aw-watcher-spotify]
@@ -54,8 +42,36 @@ client_id = "your_client_id_here"
 client_secret = "your_client_secret_here"
 ```
 
-Run the script again and...
-You're done! Try playing a song on Spotify on any of your devices and it should start logging (provided they are not in offline mode).
+Run `aw-watcher-spotify` again. Your browser opens once, so that you can log in to Spotify.
+Play a song on any of your devices (not in offline mode): its name appears in the terminal.
+Stop the watcher with Ctrl+C.
+
+### Step 3: Let ActivityWatch start it
+
+1. Restart ActivityWatch, so that it finds the new watcher.
+2. Click its tray icon and choose **Modules → aw-watcher-spotify**.
+
+That's all: it needs no terminal any more, and it starts together with ActivityWatch from now on.
+
+Not in the menu? Then ActivityWatch doesn't see the folder pipx installs to (`pipx environment` shows it as
+`PIPX_BIN_DIR`). Log out and in again after `pipx ensurepath`.
+
+ActivityWatch says that the watcher crashed, although it works in a terminal? The Tauri app of ActivityWatch up to v0.14.6
+looks for the config file in another folder. Copy the folder `aw-watcher-spotify` from step 2 there, then restart
+ActivityWatch; it asks you to log in to Spotify once more:
+
+- Windows: `%LOCALAPPDATA%\activitywatch-default\activitywatch-default\`
+- macOS: `~/Library/Application Support/activitywatch-default/`
+- Linux: `~/.config/activitywatch-default/`
+
+### Running from source
+
+With [poetry](https://python-poetry.org/), in a clone of this repository:
+
+```sh
+poetry install
+poetry run aw-watcher-spotify
+```
 
 
 ## Viewing listening history

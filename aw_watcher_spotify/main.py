@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
+import io
 import json
 import logging
 import os
@@ -20,7 +21,6 @@ from aw_core import dirs
 from aw_core.models import Event
 from aw_client.client import ActivityWatchClient
 from aw_core.log import setup_logging
-
 
 DEFAULT_CONFIG = """
 [aw-watcher-spotify]
@@ -222,6 +222,17 @@ def load_config():
     return _load_config("aw-watcher-spotify", DEFAULT_CONFIG)
 
 
+def allow_any_title_on_stdout() -> None:
+    """Print "?" for characters that stdout cannot encode, instead of raising.
+
+    Started by ActivityWatch on Windows, stdout is a pipe in the system's code page.
+    A song title in another script raised there before the song was recorded.
+    """
+    # Without a console (pythonw) there is no stdout at all.
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors="replace")
+
+
 def print_statusline(msg):
     last_msg_length = (
         len(print_statusline.last_msg) if hasattr(print_statusline, "last_msg") else 0
@@ -236,6 +247,7 @@ def main():
     argparser.add_argument("--testing", action="store_true")
     argparser.add_argument("--verbose", action="store_true")
     args = argparser.parse_args()
+    allow_any_title_on_stdout()
     setup_logging(
         name="aw-watcher-spotify",
         testing=args.testing,
@@ -252,9 +264,10 @@ def main():
     client_secret = config["aw-watcher-spotify"].get("client_secret", None)
     if not username or not client_id or not client_secret:
         logging.warning(
-            "username, client_id or client_secret not specified in config file (in folder {}). Get your client_id and client_secret here: https://developer.spotify.com/my-applications/".format(
-                config_dir
-            )
+            "username, client_id or client_secret is missing. Fill them in in %s and remove "
+            'the "#" in front of each. '
+            "Get your client_id and client_secret here: https://developer.spotify.com/dashboard",
+            os.path.join(config_dir, "aw-watcher-spotify.toml"),
         )
         sys.exit(1)
 
