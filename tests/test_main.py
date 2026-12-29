@@ -1,4 +1,5 @@
 import importlib
+import io
 import logging
 import os
 import tempfile
@@ -260,6 +261,55 @@ class MainLoopTests(unittest.TestCase):
                 self.assertEqual(
                     [call.args[0] for call in sleep.call_args_list], [5, 10, 5, 5, 10]
                 )
+
+
+class StartedByActivityWatchTests(unittest.TestCase):
+    TITLE = "\u591c\u306b\u99c6\u3051\u308b"
+
+    def recorded_titles(self, **replaced):
+        """The titles that reach the server in two polls while TITLE is playing."""
+        track = {
+            "is_playing": True,
+            "progress_ms": 61000,
+            "item": {
+                "type": "track",
+                "name": self.TITLE,
+                "uri": "spotify:track:1",
+                "artists": [{"name": "YOASOBI"}],
+                "album": {"name": "THE BOOK"},
+            },
+        }
+        config = dict(username="alice", client_id="i", client_secret="s", poll_time=5.0)
+        client = Mock(client_name="aw-watcher-spotify", client_hostname="host")
+        with patch.multiple(
+            watcher_main,
+            setup_logging=Mock(),
+            load_config=Mock(return_value={"aw-watcher-spotify": config}),
+            ActivityWatchClient=Mock(return_value=client),
+            auth=Mock(),
+            migrate_legacy_token_cache=Mock(),
+            poll_current_track=Mock(return_value=(Mock(), track)),
+            sleep=Mock(side_effect=[None, KeyboardInterrupt]),
+            **replaced,
+        ), patch.object(watcher_main.sys, "argv", ["aw-watcher-spotify"]):
+            with self.assertRaises(KeyboardInterrupt):
+                watcher_main.main()
+        return [call.args[1].data["title"] for call in client.heartbeat.call_args_list]
+
+    def test_a_title_that_stdout_cannot_encode_is_recorded_and_printed(self):
+        # What stdout is on Windows when ActivityWatch starts the watcher
+        # (Python before 3.15): a pipe in the system's code page.
+        stdout = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+        with patch.object(watcher_main.sys, "stdout", stdout):
+            self.assertEqual(self.recorded_titles(), [self.TITLE] * 2)
+        stdout.flush()
+        self.assertIn(b"????? - YOASOBI", stdout.buffer.getvalue())
+
+    def test_a_song_is_recorded_when_nothing_can_be_printed(self):
+        broken = Mock(side_effect=OSError("broken pipe"))
+        with patch.object(watcher_main.traceback, "print_exc"):
+            titles = self.recorded_titles(print_statusline=broken)
+        self.assertEqual(titles, [self.TITLE] * 2)
 
 
 class RefusedLoginTests(unittest.TestCase):
